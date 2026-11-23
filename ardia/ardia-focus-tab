@@ -25,24 +25,34 @@ if [[ $1 == record ]]; then
   exit 0
 fi
 
-# Drop the scheme, "www.", query, fragment and trailing slashes, and lowercase
-# only the host (paths are case-sensitive): https://www.Example.com/Docs/ -> example.com/Docs
-normalize='sub("^[a-zA-Z]+://"; "") | sub("[?#].*$"; "") | sub("/+$"; "")
-  | capture("^(?<host>[^/]*)(?<path>.*)$") | (.host | ascii_downcase | sub("^www\\."; "")) + .path'
-
 url=$($JQ -r '.data.url // empty' 2>/dev/null)
 
-# Same host, and the tab's path starts with the link's path
-# (a link to example.com matches any tab on that site; example.com/docs only that page and below).
+# A tab matches the link when it's on the same host and:
+#   link without a query: the tab's path starts with the link's path (a link to
+#     example.com matches any tab on that site; example.com/docs only that page
+#     and below), whatever the tab's own query;
+#   link with a query: same path and same query (site.com/search?q=a is not
+#     site.com/search?q=b).
 # Prints "match <id> <group>" for each match, best first (showing in its window,
 # then pinned), and "tab <id> <group>" for every tab in a group.
-lines=("${(@f)$([[ -n $url ]] && $ARDIA tabs --json 2>/dev/null | $JQ -r --arg url "$url" "
-  (\$url | $normalize) as \$want
-  | [.. | objects | select(.type == \"tab\")] as \$all
-  | ([\$all[] | select((.url // \"\") != \"\")
-      | select((.url | $normalize) as \$have | \$have == \$want or (\$have | startswith(\$want + \"/\")))]
-     | sort_by([(.active | not), (.pinned | not)])[] | \"match \(.id) \(.group // \"-\")\"),
-    (\$all[] | select(.group) | \"tab \(.id) \(.group)\")")}")
+match='
+  # Scheme, "www.", query, fragment and trailing slashes dropped, only the host
+  # lowercased (paths are case-sensitive): https://www.Example.com/Docs/ -> example.com/Docs
+  def base: sub("^[a-zA-Z]+://"; "") | sub("[?#].*$"; "") | sub("/+$"; "")
+    | capture("^(?<host>[^/]*)(?<path>.*)$") | (.host | ascii_downcase | sub("^www\\."; "")) + .path;
+  # The query without tracking parameters, in a fixed order: "b=2&utm_source=x&a=1" -> "a=1&b=2"
+  def query: sub("#.*$"; "") | (capture("\\?(?<q>.*)$").q // "") | gsub("\\+"; "%20") | split("&")
+    | map(select(length > 0 and (test("^(utm_[^=]*|fbclid|gclid|msclkid|mc_cid|mc_eid|igshid|si)(=|$)") | not)))
+    | sort | join("&");
+  ($url | base) as $want | ($url | query) as $query
+  | [.. | objects | select(.type == "tab")] as $all
+  | ([$all[] | select((.url // "") != "")
+      | select((.url | base) as $have
+          | if $query == "" then $have == $want or ($have | startswith($want + "/"))
+            else $have == $want and (.url | query) == $query end)]
+     | sort_by([(.active | not), (.pinned | not)])[] | "match \(.id) \(.group // "-")"),
+    ($all[] | select(.group) | "tab \(.id) \(.group)")'
+lines=("${(@f)$([[ -n $url ]] && $ARDIA tabs --json 2>/dev/null | $JQ -r --arg url "$url" "$match")}")
 
 # newest <ids…>: the id whose tab you were on last, from the records
 newest() { local -a r; r=($STATE/(${~${(j:|:)@}})(N.om[1])); print -r -- ${r[1]:t}; }
