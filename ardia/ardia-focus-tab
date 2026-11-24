@@ -8,10 +8,14 @@
 #   {"drop": true}    we handled it (switched to an existing tab)
 #   {"open": "tab"}   no match: open it as a normal tab, not in Little Ardia
 #
-# `ardia-focus-tab record` is the event hook for tab.opened, tab.activated,
-# tab.navigated and tab.closed. It remembers when each tab was last shown (one
-# empty file per tab, its mtime) and saves the list of open tabs, because
-# asking Ardia for it takes too long to do inside link.opening's 250 ms.
+# Ardia waits 250 ms for that answer, and asking it for its tabs takes longer
+# than that while a link is opening. So `ardia-focus-tab record`, the event hook
+# for tab and launch events, saves the open tabs to a file, and answering only
+# reads that file: no other program runs before the answer.
+setopt extendedglob pipefail
+# The hooks runner and a terminal have different locales, and the saved list and
+# a link must sort a query the same way.
+LC_ALL=C
 
 # Ardia's own copy of the command, the one its hooks LaunchAgent runs. The
 # ~/.local/bin/ardia link to it can go missing after an Ardia update.
@@ -19,77 +23,128 @@ ARDIA=${ARDIA_BIN:-"$HOME/Library/Application Support/Ardia/Programs/cli/current
 [[ -x $ARDIA ]] || ARDIA=$HOME/.local/bin/ardia
 JQ=/opt/homebrew/bin/jq
 STATE=${ARDIA_FOCUS_STATE:-$HOME/.local/state/ardia-focus-tab}
-TABS=$STATE/tabs.json
+TABS=$STATE/tabs.tsv
+# Query parameters that say where a link came from, not what it shows. They are
+# ignored, so a link carrying them still matches the tab on the clean URL.
+TRACKING='utm_[^=]#|fbclid|gclid|msclkid|mc_cid|mc_eid|igshid|si'
+# How long, in seconds, a link handed back to Ardia is let through (see the end).
+PASS_SECONDS=10
+
+# key <url>: sets reply to (page query fragment), the strings a tab and a link
+# are compared by.
+#   page:     host and path. Scheme, "www." and trailing slashes dropped, host
+#             lowercased (paths are case-sensitive):
+#             https://www.Example.com/Docs/ -> example.com/Docs
+#   query:    without tracking parameters, sorted, "+" as "%20":
+#             b=2&utm_source=x&a=1 -> a=1&b=2
+#   fragment: what follows the "#", as written
+key() {
+  local u=${1#[a-zA-Z]##://} fragment= query= host
+  [[ $u == *\#* ]] && fragment=${u#*\#} u=${u%%\#*}
+  [[ $u == *\?* ]] && query=${u#*\?} u=${u%%\?*}
+  host=${u%%/*}
+  local -a params=(${(s:&:)${query//+/%20}})
+  params=(${(o)params:#($~TRACKING)(=*|)})
+  reply=("${${(L)host}#www.}${${u#"$host"}%%/##}" "${(j:&:)params}" "$fragment")
+}
+
+# rows: Ardia's open tabs, one per line: id, window, group ("-" for none),
+# when it was last shown, page, query, fragment.
+rows() {
+  local id window group shown url
+  "$ARDIA" call tabs.list --json |
+    $JQ -r '.[] | [.id, .window, .group // "-", .lastActiveAt // 0, .url // ""] | @tsv' |
+    while IFS=$'\t' read -r id window group shown url; do
+      key "$url"
+      print -r -- "$id"$'\t'"$window"$'\t'"$group"$'\t'"$shown"$'\t'"$reply[1]"$'\t'"$reply[2]"$'\t'"$reply[3]"
+    done
+}
+
+# pick <url> <rows>: sets REPLY to "<tab id> <window id>" for the tab to switch
+# to, or returns 1. A tab matches:
+#   a plain link when it shows that page or one below it, whatever its query
+#     and fragment (a link to example.com matches every tab on that site;
+#     example.com/docs only that page and below);
+#   a link with a query or a fragment when it shows exactly that page with the
+#     same query (search?q=a is not ?q=b) and the same fragment (#drafts is not
+#     #sent). What the link leaves out, the tab may have.
+# Of the matches, the one shown last; if it is in a group, the tab of that
+# group shown last.
+pick() {
+  key "$1"
+  local page=$reply[1] query=$reply[2] fragment=$reply[3] line group shown=-1
+  local -a row
+  REPLY=
+  [[ -n $page ]] || return 1
+  for line in "${(@f)2}"; do
+    row=("${(@ps:\t:)line}")
+    if [[ -z $query$fragment ]]; then
+      [[ $row[5] == "$page" || $row[5] == "$page"/* ]] || continue
+    else
+      [[ $row[5] == "$page" && ( -z $query || $row[6] == "$query" ) && ( -z $fragment || $row[7] == "$fragment" ) ]] || continue
+    fi
+    (( row[4] > shown )) && REPLY="$row[1] $row[2]" group=$row[3] shown=$row[4]
+  done
+  [[ -n $REPLY ]] || return 1
+  [[ $group == - ]] && return 0
+  for line in "${(@f)2}"; do
+    row=("${(@ps:\t:)line}")
+    [[ $row[3] == "$group" ]] && (( row[4] > shown )) && REPLY="$row[1] $row[2]" shown=$row[4]
+  done
+  return 0
+}
 
 if [[ $1 == record ]]; then
-  mkdir -p $STATE
-  if [[ $ARDIA_TAB_ID =~ '^tab-[A-Za-z0-9-]+$' ]]; then
-    case $ARDIA_EVENT in
-      tab.activated) touch $STATE/$ARDIA_TAB_ID ;;
-      tab.closed) rm -f $STATE/$ARDIA_TAB_ID ;;
-    esac
-  fi
-  "$ARDIA" tabs --json >$TABS.$$ 2>/dev/null && mv -f $TABS.$$ $TABS || rm -f $TABS.$$
+  # Events run one at a time and queue up, so this one may be old: a listing
+  # that started after it happened already includes it.
+  [[ -r $TABS && -s $STATE/listed-at && $(</dev/stdin) =~ '"time": ?([0-9]+)' ]] && (( $(<$STATE/listed-at) > match[1] )) && exit 0
+  zmodload zsh/datetime
+  # In milliseconds, like the time Ardia puts on an event.
+  integer started=$(( EPOCHREALTIME * 1000 ))
+  [[ -d $STATE ]] || mkdir -p $STATE
+  rows >$TABS.new && mv -f $TABS.new $TABS && print $started >$STATE/listed-at || rm -f $TABS.new
   exit 0
 fi
 
-url=$($JQ -r '.data.url // empty' 2>/dev/null)
+link=$(</dev/stdin)
 
-# A tab matches the link when it's on the same host and:
-#   link without a query: the tab's path starts with the link's path (a link to
-#     example.com matches any tab on that site; example.com/docs only that page
-#     and below), whatever the tab's own query;
-#   link with a query: same path and same query (site.com/search?q=a is not
-#     site.com/search?q=b).
-# Prints "match <id> <group>" for each match, best first (showing in its window,
-# then pinned), and "tab <id> <group>" for every tab in a group.
-match='
-  # Scheme, "www.", query, fragment and trailing slashes dropped, only the host
-  # lowercased (paths are case-sensitive): https://www.Example.com/Docs/ -> example.com/Docs
-  def base: sub("^[a-zA-Z]+://"; "") | sub("[?#].*$"; "") | sub("/+$"; "")
-    | capture("^(?<host>[^/]*)(?<path>.*)$") | (.host | ascii_downcase | sub("^www\\."; "")) + .path;
-  # The query without tracking parameters, in a fixed order: "b=2&utm_source=x&a=1" -> "a=1&b=2"
-  def query: sub("#.*$"; "") | (capture("\\?(?<q>.*)$").q // "") | gsub("\\+"; "%20") | split("&")
-    | map(select(length > 0 and (test("^(utm_[^=]*|fbclid|gclid|msclkid|mc_cid|mc_eid|igshid|si)(=|$)") | not)))
-    | sort | join("&");
-  ($url | base) as $want | ($url | query) as $query
-  | [.. | objects | select(.type == "tab")] as $all
-  | ([$all[] | select((.url // "") != "")
-      | select((.url | base) as $have
-          | if $query == "" then $have == $want or ($have | startswith($want + "/"))
-            else $have == $want and (.url | query) == $query end)]
-     | sort_by([(.active | not), (.pinned | not)])[] | "match \(.id) \(.group // "-")"),
-    ($all[] | select(.group) | "tab \(.id) \(.group)")'
-# The saved tab list; Ardia itself only when there is none yet.
-tabs() { [[ -s $TABS ]] && print -r -- "$(<$TABS)" || "$ARDIA" tabs --json 2>/dev/null }
-lines=("${(@f)$([[ -n $url ]] && tabs | $JQ -r --arg url "$url" "$match")}")
-
-# newest <ids…>: the id whose tab you were on last, from the records
-newest() { local -a r; r=($STATE/(${~${(j:|:)@}})(N.om[1])); print -r -- ${r[1]:t}; }
-
-typeset -a matches; typeset -A group_of
-for kind id group in ${=lines}; do
-  [[ $kind == match ]] && matches+=($id)
-  group_of[$id]=$group
-done
-
-if (( ! $#matches )); then
+# A link this hook gave back to Ardia a moment ago (see the end): let it open.
+pass=($STATE/pass(N.ms-$PASS_SECONDS))
+if (( $#pass )); then
+  zmodload -F zsh/files b:zf_rm && zf_rm -f $pass
   print '{"open": "tab"}'
   exit 0
 fi
 
-# The matching tab you used last (else the best match); if it's in a group,
-# the tab of that group you used last.
-tab_id=$(newest $matches); tab_id=${tab_id:-$matches[1]}
-group=$group_of[$tab_id]
-if [[ $group != - ]]; then
-  members=(${(k)group_of[(R)$group]})
-  recent=$(newest $members); tab_id=${recent:-$tab_id}
+# The link's URL, read without a JSON parser, which would be one more program
+# to start. A URL this can't read plainly opens as a new tab.
+if ! { [[ $link =~ '"url": ?"([^"\\]+)"' && -r $TABS ]] && url=$match[1] && pick "$url" "$(<$TABS)" }; then
+  print '{"open": "tab"}'
+  exit 0
 fi
 
-# Answer first (Ardia only waits 250 ms), then switch tabs in the background.
-# `ardia tabs activate` never brings the window forward, so `open -a Ardia`
-# does that. If the tab closed since the list was saved, open the link instead.
+# show <tab id> <window id>: show the tab and bring its window to the front.
+# Fails when either didn't work, once both are done.
+show() {
+  "$ARDIA" call windows.focus -p window=$2 &
+  "$ARDIA" tabs activate $1
+  local shown=$?
+  wait $! && return $shown
+}
+
+# Answer first, then switch in the background. Ardia has dropped the link by
+# now, so this has to end with it showing. The saved list can be a moment out
+# of date, so ask Ardia for its tabs as they are now, pick again and switch to
+# that tab. If any of that fails or no tab shows the link any more, give the
+# link back to Ardia to open, with a note so the hook lets it through (without
+# the note it would come straight back here, so no note, no handing back).
+# `open -a Ardia` brings Ardia in front of other apps.
 print '{"drop": true}'
 exec >/dev/null 2>&1 </dev/null
-( "$ARDIA" tabs activate "$tab_id" || "$ARDIA" tabs open "$url" --activate; /usr/bin/open -a Ardia ) &!
+{
+  if live=$(rows) && pick "$url" "$live" && show $=REPLY; then
+    /usr/bin/open -a Ardia
+  else
+    : >$STATE/pass && /usr/bin/open -a Ardia "$url"
+  fi
+} &!

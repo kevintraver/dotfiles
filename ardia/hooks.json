@@ -1,6 +1,6 @@
 {
   "hooks": [
     { "name": "focus-existing-tab", "on": "link.opening", "run": ["~/.local/bin/ardia-focus-tab"], "fullUrls": true },
-    { "name": "remember-active-tab", "on": ["tab.opened", "tab.activated", "tab.navigated", "tab.closed"], "run": ["~/.local/bin/ardia-focus-tab", "record"], "timeout": 5 }
+    { "name": "remember-active-tab", "on": ["tab.opened", "tab.activated", "tab.navigated", "tab.closed", "tab.moved", "app.launched"], "run": ["~/.local/bin/ardia-focus-tab", "record"], "timeout": 5 }
   ]
 }
