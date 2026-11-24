@@ -1,0 +1,16 @@
+{
+  "manifest": 2,
+  "name": "focus-tab",
+  "title": "Focus Existing Tab",
+  "description": "A link from another app switches to the tab that already shows it instead of opening a new one.",
+  "version": "1.0.0",
+  "requires": "0.2.48",
+  "main": "dist/index.js",
+  "permissions": { "tabs": "write", "fullUrls": true },
+  "contributes": {
+    "hooks": ["link.opening", "tab.opened", "tab.activated", "tab.navigated", "tab.closed", "tab.moved", "window.focused"],
+    "tools": [
+      { "name": "tabs", "title": "Known Tabs", "description": "The tabs this plugin knows about, to check that it is running.", "timeout": 10 }
+    ]
+  }
+}

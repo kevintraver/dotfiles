@@ -1,0 +1,2 @@
+# Built by ./build. It bundles Ardia's plugin SDK, which is GPL-3.0, so it stays out of this repo.
+dist/

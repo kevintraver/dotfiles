@@ -37,6 +37,7 @@ depends = []
 "ardia/config.json" = "~/.config/ardia/config.json"
 "ardia/hooks.json" = "~/.config/ardia/hooks.json"
 "ardia/ardia-focus-tab" = "~/.local/bin/ardia-focus-tab"
+"ardia/plugins/focus-tab" = { target = "~/.config/ardia/plugins/focus-tab", type = "symbolic", recurse = false }
 "zen/zen-focus-tab" = "~/.local/bin/zen-focus-tab"
 # Productivity Tools
 "espanso" = { target = "~/.config/espanso", type = "symbolic", recurse = false }

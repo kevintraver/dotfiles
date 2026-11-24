@@ -1,0 +1,24 @@
+#!/bin/zsh -f
+# Builds dist/index.js: src/index.ts bundled with Ardia's plugin SDK. The SDK
+# isn't on npm, so its source is fetched from Ardia's repo at the commit below
+# (kept in a cache folder). Needs git and npx. Run it again after changing
+# src/index.ts or the commit; Ardia reloads the plugin when dist/index.js changes.
+set -e
+here=${0:A:h}
+commit=7064a2257f89ab0fcf29437ed4a37c136ee7435d
+sdk=${XDG_CACHE_HOME:-$HOME/.cache}/ardia-plugin-sdk/$commit
+
+if [[ ! -f $sdk/packages/plugin-sdk/src/index.ts ]]; then
+  rm -rf $sdk
+  git init -q $sdk
+  git -C $sdk remote add origin https://github.com/ardia-browser/ardia
+  git -C $sdk sparse-checkout set packages/plugin-sdk/src
+  git -C $sdk fetch -q --depth 1 --filter=blob:none origin $commit
+  git -C $sdk checkout -q FETCH_HEAD
+fi
+
+src=$sdk/packages/plugin-sdk/src
+npx --yes esbuild@0.28.2 $here/src/index.ts --outfile=$here/dist/index.js \
+  --bundle --format=iife --platform=neutral --target=es2022 --charset=utf8 \
+  --legal-comments=none --log-level=warning \
+  --alias:@ardia/plugin-sdk=$src/index.ts
