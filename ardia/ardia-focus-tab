@@ -8,20 +8,28 @@
 #   {"drop": true}    we handled it (switched to an existing tab)
 #   {"open": "tab"}   no match: open it as a normal tab, not in Little Ardia
 #
-# `ardia-focus-tab record` is the tab.activated / tab.closed event hook that
-# remembers when each tab was last shown: one empty file per tab, its mtime.
+# `ardia-focus-tab record` is the event hook for tab.opened, tab.activated,
+# tab.navigated and tab.closed. It remembers when each tab was last shown (one
+# empty file per tab, its mtime) and saves the list of open tabs, because
+# asking Ardia for it takes too long to do inside link.opening's 250 ms.
 
-ARDIA=${ARDIA_BIN:-$HOME/.local/bin/ardia}
+# Ardia's own copy of the command, the one its hooks LaunchAgent runs. The
+# ~/.local/bin/ardia link to it can go missing after an Ardia update.
+ARDIA=${ARDIA_BIN:-"$HOME/Library/Application Support/Ardia/Programs/cli/current/bin/ardia"}
+[[ -x $ARDIA ]] || ARDIA=$HOME/.local/bin/ardia
 JQ=/opt/homebrew/bin/jq
 STATE=${ARDIA_FOCUS_STATE:-$HOME/.local/state/ardia-focus-tab}
+TABS=$STATE/tabs.json
 
 if [[ $1 == record ]]; then
-  [[ $ARDIA_TAB_ID =~ '^tab-[A-Za-z0-9-]+$' ]] || exit 0
   mkdir -p $STATE
-  case $ARDIA_EVENT in
-    tab.activated) touch $STATE/$ARDIA_TAB_ID ;;
-    tab.closed) rm -f $STATE/$ARDIA_TAB_ID ;;
-  esac
+  if [[ $ARDIA_TAB_ID =~ '^tab-[A-Za-z0-9-]+$' ]]; then
+    case $ARDIA_EVENT in
+      tab.activated) touch $STATE/$ARDIA_TAB_ID ;;
+      tab.closed) rm -f $STATE/$ARDIA_TAB_ID ;;
+    esac
+  fi
+  "$ARDIA" tabs --json >$TABS.$$ 2>/dev/null && mv -f $TABS.$$ $TABS || rm -f $TABS.$$
   exit 0
 fi
 
@@ -52,7 +60,9 @@ match='
             else $have == $want and (.url | query) == $query end)]
      | sort_by([(.active | not), (.pinned | not)])[] | "match \(.id) \(.group // "-")"),
     ($all[] | select(.group) | "tab \(.id) \(.group)")'
-lines=("${(@f)$([[ -n $url ]] && $ARDIA tabs --json 2>/dev/null | $JQ -r --arg url "$url" "$match")}")
+# The saved tab list; Ardia itself only when there is none yet.
+tabs() { [[ -s $TABS ]] && print -r -- "$(<$TABS)" || "$ARDIA" tabs --json 2>/dev/null }
+lines=("${(@f)$([[ -n $url ]] && tabs | $JQ -r --arg url "$url" "$match")}")
 
 # newest <ids…>: the id whose tab you were on last, from the records
 newest() { local -a r; r=($STATE/(${~${(j:|:)@}})(N.om[1])); print -r -- ${r[1]:t}; }
@@ -77,9 +87,9 @@ if [[ $group != - ]]; then
   recent=$(newest $members); tab_id=${recent:-$tab_id}
 fi
 
-# Answer first (Ardia only waits 250 ms), then switch tabs in the background:
-# `ardia tabs activate` takes ~70 ms, and it never brings the window forward,
-# so `open -a Ardia` does that.
+# Answer first (Ardia only waits 250 ms), then switch tabs in the background.
+# `ardia tabs activate` never brings the window forward, so `open -a Ardia`
+# does that. If the tab closed since the list was saved, open the link instead.
 print '{"drop": true}'
 exec >/dev/null 2>&1 </dev/null
-( "$ARDIA" tabs activate "$tab_id"; /usr/bin/open -a Ardia ) &!
+( "$ARDIA" tabs activate "$tab_id" || "$ARDIA" tabs open "$url" --activate; /usr/bin/open -a Ardia ) &!
