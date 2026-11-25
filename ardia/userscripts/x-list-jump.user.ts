@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         X list jump
 // @namespace    kevin.x-shortcuts
-// @version      0.19
+// @version      0.21
 // @description  Keyboard jumps between X lists (pinned Home tabs and all your other lists)
 // @match        https://x.com/*
 // @run-at       document-start
@@ -37,6 +37,7 @@ const PENDING = "xlj-pending";
 const LAST = "xlj-last";
 const LISTS = "xlj-lists"; // {at, lists: [{id, name}]}
 const LISTS_REQ = "xlj-lists-req"; // {url, headers}
+const SORT = "xlj-sort"; // the Following sort this script last picked
 const TABS = "xlj-tabs"; // Home tab names, cached for the picker on other pages
 const CHORD_MS = 1500;
 const REFRESH_MS = 12 * 3600e3;
@@ -223,7 +224,7 @@ function following(mode: string) {
     if (!t) { toast("No Following tab on Home"); return; }
     const item = [...document.querySelectorAll<HTMLElement>('[role="menu"] [role="menuitem"]')]
       .find((e) => norm(e.innerText) === norm(mode));
-    if (item) { item.click(); window.scrollTo({ top: 0 }); toast(`→ Following · ${mode}`); return; }
+    if (item) { item.click(); save(SORT, mode); window.scrollTo({ top: 0 }); toast(`→ Following · ${mode}`); return; }
     if (t.getAttribute("aria-selected") !== "true") t.click();
     else if (!document.querySelector('[role="menu"]') && Date.now() - opened > 600) { t.click(); opened = Date.now(); }
     if (Date.now() - started < 3000) setTimeout(tick, 200);
@@ -310,7 +311,8 @@ function xTheme() {
   return {
     bg, fg, accent, border,
     font: xFont(),
-    muted: dark ? "rgb(113,118,123)" : "rgb(83,100,113)",
+    // X's own grey is tuned for a pure-black page; on the lighter panel it falls under 4.5:1.
+    muted: dark ? "rgb(139,144,149)" : "rgb(83,100,113)",
     hover: alpha(fg, dark ? 0.16 : 0.10),
     // Same values as X's own Keyboard shortcuts panel (press ?).
     panel: dark ? "rgb(20,20,20)" : "rgb(255,255,255)",
@@ -330,10 +332,13 @@ function openPicker() {
   const pinned = location.pathname === "/home" && tabs().length ? tabs().map(tabName) : load<string[]>(TABS, []);
   const names: string[] = [];
   const seen = new Set<string>();
-  for (const n of [...pinned, ...cachedLists().map((l) => l.name)]) {
+  // Following's two sorts are two destinations, so they get a row each.
+  const expand = (n: string) => norm(n) === "following" ? ["Following (Recent)", "Following (Popular)"] : [n];
+  for (const n of [...pinned, ...cachedLists().map((l) => l.name)].flatMap(expand)) {
     if (!seen.has(norm(n))) { seen.add(norm(n)); names.push(n); }
   }
-  const cur = norm(currentName() ?? "");
+  const here0 = norm(currentName() ?? "");
+  const cur = here0 === "following" ? norm(`Following (${load<string>(SORT, "Recent")})`) : here0;
   // One shortcut per destination (a letter beats a digit), labelled when a list has
   // several that do different things: Following → g h Recent, g f Popular.
   const slotsOf = (n: string): { key: string; label: string }[] => {
@@ -343,10 +348,11 @@ function openPicker() {
       const had = best.get(norm(v));
       if (!had || (/\d/.test(had) && !/\d/.test(k))) best.set(norm(v), k);
     }
-    return [...best.entries()].map(([v, key]) => ({ key, label: v.match(/\(([^)]+)\)$/)?.[1] ?? "" }));
+    return [...best.entries()].map(([v, key]) => ({ key, label: norm(v) === norm(n) ? "" : v.match(/\(([^)]+)\)$/)?.[1] ?? "" }));
   };
 
   const th = xTheme();
+  const returnFocus = document.activeElement as HTMLElement | null;
   const wrap = document.createElement("div");
   wrap.id = "xlj-picker";
   Object.assign(wrap.style, {
@@ -358,8 +364,18 @@ function openPicker() {
     width: "min(540px, 92vw)", background: th.panel, color: th.fg, borderRadius: "16px",
     font: `15px ${th.font}`, overflow: "hidden",
   });
+  box.setAttribute("role", "dialog");
+  box.setAttribute("aria-modal", "true");
+  box.setAttribute("aria-label", "Jump to list");
   const input = document.createElement("input");
   input.placeholder = "Jump to list…";
+  input.setAttribute("aria-label", "Jump to list");
+  input.setAttribute("role", "combobox");
+  input.setAttribute("aria-autocomplete", "list");
+  input.setAttribute("aria-expanded", "true");
+  input.setAttribute("aria-controls", "xlj-options");
+  input.autocomplete = "off";
+  input.spellcheck = false;
   Object.assign(input.style, {
     width: "100%", boxSizing: "border-box", padding: "18px 24px", border: "0", outline: "0",
     background: "transparent", color: "inherit", font: "inherit", borderBottom: `1px solid ${th.border}`,
@@ -368,9 +384,13 @@ function openPicker() {
   // Placeholder color can only be set through a stylesheet.
   const css = document.createElement("style");
   css.textContent = `#xlj-picker input::placeholder{color:${th.muted};opacity:1}
+#xlj-picker ::selection{background:${th.accent};color:#fff}
 #xlj-picker ::-webkit-scrollbar{width:8px}#xlj-picker ::-webkit-scrollbar-thumb{background:${th.border};border-radius:4px}`;
   wrap.append(css);
   const ul = document.createElement("div");
+  ul.id = "xlj-options";
+  ul.setAttribute("role", "listbox");
+  ul.setAttribute("aria-label", "Lists");
   Object.assign(ul.style, { maxHeight: "60vh", overflowY: "auto", overscrollBehavior: "contain", padding: "8px 0" });
   const foot = document.createElement("div");
   Object.assign(foot.style, { padding: "10px 24px", fontSize: "13px", color: th.muted, borderTop: `1px solid ${th.border}` });
@@ -382,7 +402,12 @@ function openPicker() {
 
   let matches: string[] = [];
   let sel = 0;
-  const close = () => wrap.remove();
+  // Jumping moves focus on its own; only a plain close hands it back.
+  const close = (restore = false) => {
+    wrap.remove();
+    if (restore && returnFocus?.isConnected) returnFocus.focus({ preventScroll: true });
+  };
+  (wrap as any).__xljClose = close;
   const render = (keepSel = false) => {
     matches = names
       .map((n, i) => ({ n, i, s: score(n, input.value) }))
@@ -393,63 +418,100 @@ function openPicker() {
     sel = Math.min(sel, Math.max(0, matches.length - 1));
     ul.innerHTML = "";
     // The list you're on gets an accent bar on the left; the keyboard/mouse highlight is a soft tint.
-    const paint = () =>
-      [...ul.children].forEach((r, k) => {
-        const s = (r as HTMLElement).style;
-        s.background = k === sel ? th.hover : "transparent";
-        s.boxShadow = norm(matches[k]) === cur ? `inset 3px 0 0 ${th.accent}` : "none";
+    const paint = () => {
+      [...ul.querySelectorAll<HTMLElement>('[role="option"]')].forEach((r, k) => {
+        const on = k === sel;
+        r.style.background = on ? th.hover : "transparent";
+        r.style.boxShadow = norm(matches[k]) === cur ? `inset 3px 0 0 ${th.accent}` : "none";
+        r.setAttribute("aria-selected", String(on));
+        // Grey hint labels drop under 4.5:1 on the tinted row; use full text color there.
+        r.querySelectorAll<HTMLElement>("[data-hint]").forEach((h) => (h.style.color = on ? th.fg : th.muted));
       });
+      if (matches.length) input.setAttribute("aria-activedescendant", `xlj-opt-${sel}`);
+      else input.removeAttribute("aria-activedescendant");
+    };
     matches.forEach((name, k) => {
       const row = document.createElement("div");
+      row.id = `xlj-opt-${k}`;
+      row.setAttribute("role", "option");
+      if (norm(name) === cur) row.setAttribute("aria-current", "true");
       Object.assign(row.style, {
-        display: "flex", justifyContent: "space-between", gap: "16px", padding: "11px 24px", cursor: "pointer",
-        color: th.fg,
+        display: "flex", justifyContent: "space-between", alignItems: "center", gap: "16px",
+        minHeight: "44px", boxSizing: "border-box", padding: "10px 24px", cursor: "pointer", color: th.fg,
       });
       // Highlight follows the mouse. mousemove, not mouseenter, so rows scrolling
       // under a still cursor during arrow-key moves don't steal the highlight.
       row.onmousemove = () => { if (sel !== k) { sel = k; paint(); } };
       const label = document.createElement("span");
-      label.textContent = name;
+      // "Following (Recent)" reads as "Following · Recent", the sort in grey.
+      const sortOf = name.match(/^(Following) \((Recent|Popular)\)$/);
+      if (sortOf) {
+        const sub = document.createElement("span");
+        sub.textContent = ` · ${sortOf[2]}`;
+        sub.dataset.hint = "";
+        sub.style.color = th.muted;
+        label.append(sortOf[1], sub);
+      } else label.textContent = name;
+      label.title = name;
+      Object.assign(label.style, { flex: "1", minWidth: "0", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
       // Shortcut hints drawn as key caps, like X's shortcuts panel: [g] + [h]
       const key = document.createElement("span");
-      Object.assign(key.style, { display: "flex", gap: "18px", alignItems: "center", color: th.fg });
+      Object.assign(key.style, { display: "flex", gap: "18px", alignItems: "center", flexShrink: "0", color: th.fg });
+      key.setAttribute("aria-hidden", "true");
       const cap = (t: string) => {
         const k = document.createElement("kbd");
         k.textContent = t;
         Object.assign(k.style, {
           font: "15px monospace", color: th.fg, background: th.kbdBg, border: `1px solid ${th.kbdBorder}`,
-          boxShadow: `${th.kbdInset} 0 -1px 0 0 inset`, borderRadius: "4px", padding: "1px 6px", lineHeight: "20px",
+          boxShadow: `${th.kbdInset} 0 -1px 0 0 inset`, borderRadius: "4px", padding: "0 6px", lineHeight: "20px",
         });
         return k;
       };
+      const spoken: string[] = [];
       for (const { key: k, label } of slotsOf(name)) {
         const combo = document.createElement("span");
         Object.assign(combo.style, { display: "flex", gap: "6px", alignItems: "center", fontSize: "14px" });
-        combo.append(cap("g"), "+", cap(k));
-        if (label) {
+        combo.append(cap("g"), cap(k)); // a sequence, not keys held together
+        const word = label ? label[0].toUpperCase() + label.slice(1) : "";
+        if (word) {
           const l = document.createElement("span");
-          l.textContent = label[0].toUpperCase() + label.slice(1);
+          l.textContent = word;
+          l.dataset.hint = "";
           Object.assign(l.style, { color: th.muted, fontSize: "13px", marginLeft: "2px" });
           combo.append(l);
         }
+        spoken.push(`g then ${k}${word ? ` for ${word}` : ""}`);
         key.append(combo);
       }
+      const said = name.replace(/ \((Recent|Popular)\)$/, ", $1");
+      row.setAttribute("aria-label", spoken.length ? `${said}, ${spoken.join(", ")}` : said);
       row.append(label, key);
       row.onmousedown = (ev) => { ev.preventDefault(); close(); open(name); };
       ul.append(row);
       if (k === sel) row.scrollIntoView({ block: "nearest" });
     });
+    if (!matches.length) {
+      const none = document.createElement("div");
+      none.setAttribute("role", "status");
+      Object.assign(none.style, { padding: "12px 24px", color: th.muted, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
+      none.textContent = cachedLists().length
+        ? `No list matches “${input.value.trim()}”`
+        : `No pinned tab matches “${input.value.trim()}”. Open your Lists page once to search every list.`;
+      ul.append(none);
+    }
     paint();
   };
   input.addEventListener("keydown", (e) => {
     e.stopPropagation();
-    if (e.key === "Escape") close();
+    // Esc clears a typed filter first; a second Esc closes.
+    if (e.key === "Escape") { if (input.value) { input.value = ""; render(); } else close(true); e.preventDefault(); }
+    else if (e.key === "Tab") e.preventDefault(); // keep focus inside the picker
     else if (e.key === "ArrowDown" || (e.ctrlKey && e.key === "n")) { sel = Math.min(sel + 1, matches.length - 1); render(true); e.preventDefault(); }
     else if (e.key === "ArrowUp" || (e.ctrlKey && e.key === "p")) { sel = Math.max(sel - 1, 0); render(true); e.preventDefault(); }
     else if (e.key === "Enter" && matches.length) { close(); open(matches[sel]); }
   });
   input.addEventListener("input", () => render());
-  wrap.addEventListener("mousedown", (e) => { if (e.target === wrap) close(); });
+  wrap.addEventListener("mousedown", (e) => { if (e.target === wrap) close(true); });
   // While the picker is open, scrolling anywhere moves only the list, never the page behind it.
   // (overscroll-behavior alone isn't enough: a short, unscrollable list still passes the wheel through.)
   wrap.addEventListener("wheel", (e) => {
@@ -473,9 +535,11 @@ function typing(e: KeyboardEvent) {
 
 let gAt = 0;
 addEventListener("keydown", (e) => {
-  // Esc closes the picker even if its box lost focus.
-  if (e.key === "Escape" && document.getElementById("xlj-picker")) {
-    document.getElementById("xlj-picker")!.remove(); e.stopImmediatePropagation(); return;
+  // Esc closes the picker even if its box lost focus. (With focus in its input, the input handles Esc.)
+  const picker = document.getElementById("xlj-picker");
+  if (e.key === "Escape" && picker && !picker.contains(e.target as Node)) {
+    const close = (picker as any).__xljClose; close ? close(true) : picker.remove();
+    e.stopImmediatePropagation(); return;
   }
   if (typing(e) || e.metaKey || e.ctrlKey || e.altKey) return;
   const stop = () => { e.preventDefault(); e.stopImmediatePropagation(); };
