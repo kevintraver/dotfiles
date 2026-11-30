@@ -1,6 +1,17 @@
-# Save downloads into per-channel folders under ~/YouTube
--P ~/YouTube
--o "%(channel,uploader,creator|Unknown Channel)s/%(title)s [%(id)s].%(ext)s"
+# Save downloads under ~/Videos (shared with ytdl-sub), one folder per channel:
+#   ~/Videos/<Channel>/<YYYY-MM-DD> - <Title>.<ext>   (same naming as ytdl-sub)
+# X/Twitter posts all go to ~/Videos/X/ instead of a folder per poster.
+-P ~/Videos
+-o "%(folder)s/%(upload_date>%Y-%m-%d)s - %(title)s.%(ext)s"
+
+# Some channels use a lookalike dot (U+2024 "․"), e.g. "Theo - t3․gg".
+# Swap it for a real "." so folders match ytdl-sub's and are typeable.
+--replace-in-metadata "channel,uploader,creator" "․" "."
+
+# Folder = channel name, or "X" for X/Twitter posts
+--parse-metadata "%(channel,uploader,creator|Unknown Channel)s:%(folder)s"
+--parse-metadata "extractor_key:(?P<folder>^Twitter$)"
+--replace-in-metadata "folder" "^Twitter$" "X"
 
 # Download just the video when a watch URL also carries a playlist
 --no-playlist
