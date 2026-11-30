@@ -38,7 +38,12 @@ step() {
   fi
 }
 
-brew_update() { brew update && brew upgrade --greedy-auto-updates && brew cleanup; }
+# Accept license prompts (e.g. msodbcsql18) and give brew no stdin, so a prompt
+# fails the step instead of hanging the run for days
+brew_update() {
+  export HOMEBREW_ACCEPT_EULA=Y
+  { brew update && brew upgrade --greedy-auto-updates && brew cleanup; } </dev/null
+}
 lazy_sync() { timeout 600 nvim --headless "+Lazy! sync" +qa >/dev/null 2>&1; }
 # Keep agent-browser on its own Chrome for Testing so headless runs don't hijack the real Chrome
 agent_browser_install() {
