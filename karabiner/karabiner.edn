@@ -1,0 +1,33 @@
+;; Goku config: compiled into the "Default" profile of karabiner.json.
+;; Edit this file, not karabiner.json. Run `goku` to apply (or keep the
+;; goku service running to apply on save).
+;; Modifiers: ! = mandatory, ## = optional any; T ctrl, O option, S shift, C command.
+
+{:applications {:messages ["^com\\.apple\\.MobileSMS$"]
+                :signal   ["^org\\.whispersystems\\.signal-desktop$"]
+                :grok     ["^com\\.anysphere\\.sand$"]}
+
+ ;; Karabiner runs shell commands with a bare PATH, so add Homebrew's bin for yabai and jq.
+ :templates {:yabai "export PATH=/opt/homebrew/bin:$PATH; ~/.dotfiles/yabai/scripts/%s"}
+
+ :main
+ [{:des "Tap Caps Lock for ESC or Hold for Control"
+   :rules [[:##caps_lock {:key :left_control :lazy true} nil {:alone :escape}]]}
+
+  {:des "Left Command as F18 if pressed alone"
+   :rules [[:##left_command :left_command nil {:alone :f18}]]}
+
+  {:des "Messages: Remap Go to Next / Previous Conversations"
+   :rules [:messages [:!Tj :!Ttab] [:!Tk :!TStab]]}
+
+  {:des "Signal: Remap Go to Next / Previous Chats"
+   :rules [:signal [:!Tj :!Ttab] [:!Tk :!TStab]]}
+
+  {:des "Grok Bot: Remap Previous / Next Bot"
+   :rules [:grok [:!Tj :!Odown_arrow] [:!Tk :!Oup_arrow]]}
+
+  {:des "yabai: ctrl+option h/l move window between displays, option h/l move focus"
+   :rules [[:!TOh [:yabai "move_window_display.sh left"]]
+           [:!TOl [:yabai "move_window_display.sh right"]]
+           [:!Oh  [:yabai "primary_left_action.sh"]]
+           [:!Ol  [:yabai "primary_right_action.sh"]]]}]}

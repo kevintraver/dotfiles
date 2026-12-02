@@ -35,9 +35,8 @@ dotter deploy --dry-run
 ### macOS System Management
 
 - **yabai/** - Tiling window manager configuration
-- **skhd/** - Simple hotkey daemon for keyboard shortcuts
 - **hammerspoon/** - Lua-based automation and window management
-- **karabiner/** - Keyboard customization and key remapping
+- **karabiner/** - Keyboard remapping and yabai hotkeys, written in `karabiner.edn` and compiled by Goku (run `goku` to apply)
 - **raycast/** - Raycast launcher and productivity tool configuration
 
 ### CLI Utilities & Productivity

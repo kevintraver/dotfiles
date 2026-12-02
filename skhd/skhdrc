@@ -1,9 +1,0 @@
-# https://github.com/koekeishiya/yabai/wiki/Commands
-
-# Move windows between displays
-ctrl + alt - h: $HOME/.dotfiles/yabai/scripts/move_window_display.sh left
-ctrl + alt - l: $HOME/.dotfiles/yabai/scripts/move_window_display.sh right
-
-# Focus: left / right, jumping to the next display at the edge
-alt - h: $HOME/.dotfiles/yabai/scripts/primary_left_action.sh
-alt - l: $HOME/.dotfiles/yabai/scripts/primary_right_action.sh
