@@ -34,7 +34,7 @@ step() {
     log "✓ $label"
   else
     log "✗ $label (exit $status)"
-    failed=1
+    failed+=("$label")
   fi
 }
 
@@ -44,6 +44,22 @@ brew_update() {
   export HOMEBREW_ACCEPT_EULA=Y
   { brew update && brew upgrade --greedy-auto-updates && brew cleanup; } </dev/null
 }
+# pipx venvs break when Homebrew removes the Python they were built on; name the
+# fix instead of failing the same way every run. pyatv needs python3.12 (its
+# atvremote crashes on 3.14+).
+pipx_upgrade() {
+  local out status broken
+  out=$(pipx upgrade-all 2>&1)
+  status=$?
+  printf '%s\n' "$out"
+  broken=$(sed -nE 's/^Not upgrading (.+)\. It has an invalid python interpreter.*/\1/p' <<<"$out" | xargs)
+  if [[ -n $broken ]]; then
+    log "pipx venvs lost their Python: $broken"
+    log "  fix: for p in $broken; do pipx reinstall \$p; done"
+    [[ " $broken " == *" pyatv "* ]] && log "  pyatv: pipx reinstall pyatv --python python3.12"
+  fi
+  return $status
+}
 lazy_sync() { timeout 600 nvim --headless "+Lazy! sync" +qa >/dev/null 2>&1; }
 # Keep agent-browser on its own Chrome for Testing so headless runs don't hijack the real Chrome
 agent_browser_install() {
@@ -51,11 +67,12 @@ agent_browser_install() {
   ls -d "$HOME"/.agent-browser/browsers/chrome-* | sort -V | sed '$d' | xargs -r rm -rf
 }
 
+failed=()
 log "Starting package updates..."
 
 step "Homebrew packages" brew_update
 step "mise tools" mise upgrade
-step "pipx packages" pipx upgrade-all
+step "pipx packages" pipx_upgrade
 step "Rust packages" cargo install-update -a
 step "agent-browser Chrome" agent_browser_install
 step "Neovim plugins" lazy_sync
@@ -63,7 +80,7 @@ step "Mason packages" timeout 600 nvim --headless -c "luafile $(dirname "$(readl
 
 # Retry failures once after an hour, then fall back to the normal 4 hours
 mkdir -p "$STATE"
-if ((failed)) && [[ ! -f "$RETRYING" ]]; then
+if ((${#failed[@]})) && [[ ! -f "$RETRYING" ]]; then
   touch "$RETRYING"
   next=$(($(date +%s) + 3600))
 else
@@ -72,4 +89,15 @@ else
 fi
 echo "$next" >"$NEXT_DUE"
 
-log "All package updates complete, next run due $(date -r "$next" '+%H:%M')"
+next_at=$(date -r "$next" '+%H:%M')
+if ((${#failed[@]})); then
+  summary=$(IFS=,; echo "${failed[*]}" | sed 's/,/, /g')
+  log "Package updates finished with failures: $summary. Next run due $next_at"
+  osascript - "Failed: $summary" <<'OSA' >/dev/null 2>&1
+on run argv
+  display notification (item 1 of argv) with title "update-packages" subtitle "See ~/.local/log/update-packages.log"
+end run
+OSA
+else
+  log "All package updates complete, next run due $next_at"
+fi
