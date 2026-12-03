@@ -2,23 +2,19 @@
 # recently visited; set ZI_SORT=recent to start that way.
 zi() {
   local tmp=$(mktemp -d) result
-  local db="${_ZO_DATA_DIR:-$HOME/Library/Application Support/zoxide}/db.zo"
+  local db="${_ZO_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/zoxide}/db.txt"
 
   {
-    # zoxide's db.zo (v3) is a u32 version, a u64 count, then per directory a
-    # u64 length, the path, an f64 rank and a u64 last-accessed timestamp
+    # zoxide's db.txt (0.11+) has one directory per line:
+    # last-accessed timestamp, rank, path, separated by tabs
     zoxide query --list --score -- "$@" | perl -e '
       my ($tmp, $db) = @ARGV;
-      open my $fh, "<:raw", $db or die "zi: cannot read $db\n";
-      my $buf = do { local $/; <$fh> };
-      my ($version, $count) = unpack "L< Q<", $buf;
-      die "zi: unsupported zoxide database version $version\n" unless $version == 3;
-      my ($off, %visited) = 12;
-      for (1 .. $count) {
-        my $len = unpack "Q<", substr($buf, $off, 8);
-        my $path = substr($buf, $off + 8, $len);
-        $visited{$path} = unpack "Q<", substr($buf, $off + 16 + $len, 8);
-        $off += 24 + $len;
+      open my $fh, "<", $db or die "zi: cannot read $db\n";
+      my %visited;
+      while (<$fh>) {
+        chomp;
+        my ($time, $rank, $path) = split /\t/, $_, 3;
+        $visited{$path} = $time if defined $path;
       }
 
       my @units = ([31557600, "year"], [2629800, "month"], [604800, "week"],
