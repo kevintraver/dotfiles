@@ -9,16 +9,14 @@ JQ="/opt/homebrew/bin/jq"
 
 apps=("Signal" "Messages" "Slack")
 
-# Sidecar's CoreGraphics display ID is the same as yabai's display id
-sidecar_id=$(/usr/sbin/system_profiler -json SPDisplaysDataType 2>/dev/null |
-  $JQ -r '.SPDisplaysDataType[].spdisplays_ndrvs[]? | select(._name == "Sidecar Display") | ._spdisplays_displayID' |
-  head -1)
-[[ -z "$sidecar_id" ]] && exit 0
+# The iPad's display UUID (from ~/.zshenv.local) stays the same across connections; its numeric id doesn't
+: "${IPAD_DISPLAY_ID:?set it in ~/.zshenv.local}"
 
 # Right after connecting, yabai may not have registered the display yet
 for _ in {1..10}; do
-  sidecar_index=$($YABAI -m query --displays | $JQ -r --argjson id "$sidecar_id" '.[] | select(.id == $id) | .index')
+  sidecar_index=$($YABAI -m query --displays | $JQ -r --arg uuid "$IPAD_DISPLAY_ID" '.[] | select(.uuid == $uuid) | .index')
   [[ -n "$sidecar_index" ]] && break
+  [[ -n "$1" ]] && exit 0  # a new window while the iPad isn't connected: nothing to wait for
   sleep 0.5
 done
 [[ -z "$sidecar_index" ]] && exit 0
