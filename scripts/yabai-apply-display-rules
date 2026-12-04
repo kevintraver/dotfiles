@@ -1,18 +1,36 @@
 #!/bin/zsh
-# Move messaging apps to display 2 (reapply display rules)
+# Keep messaging apps on the iPad Sidecar display while it's connected.
+# Usage: yabai-apply-display-rules [window-id]
+#   no args:   move every matching window (run on display_added)
+#   window-id: move just that window (run on window_created)
 
 YABAI="/opt/homebrew/bin/yabai"
 JQ="/opt/homebrew/bin/jq"
 
-# Apps that should be on display 2
 apps=("Signal" "Messages" "Slack")
 
-# Check if display 2 exists
-display_count=$($YABAI -m query --displays | $JQ 'length')
-[[ "$display_count" -lt 2 ]] && exit 0
+# Sidecar's CoreGraphics display ID is the same as yabai's display id
+sidecar_id=$(/usr/sbin/system_profiler -json SPDisplaysDataType 2>/dev/null |
+  $JQ -r '.SPDisplaysDataType[].spdisplays_ndrvs[]? | select(._name == "Sidecar Display") | ._spdisplays_displayID' |
+  head -1)
+[[ -z "$sidecar_id" ]] && exit 0
 
-# Move each app's windows to display 2
-window_ids=$($YABAI -m query --windows | $JQ -r '.[] | select(.app | IN($ARGS.positional[])) | select(.display != 2) | .id' --args "${apps[@]}")
+# Right after connecting, yabai may not have registered the display yet
+for _ in {1..10}; do
+  sidecar_index=$($YABAI -m query --displays | $JQ -r --argjson id "$sidecar_id" '.[] | select(.id == $id) | .index')
+  [[ -n "$sidecar_index" ]] && break
+  sleep 0.5
+done
+[[ -z "$sidecar_index" ]] && exit 0
+
+if [[ -n "$1" ]]; then
+  windows=$($YABAI -m query --windows --window "$1" | $JQ -s '.')
+else
+  windows=$($YABAI -m query --windows)
+fi
+
+window_ids=$(print -r -- "$windows" | $JQ -r --argjson d "$sidecar_index" \
+  '.[] | select(.app | IN($ARGS.positional[])) | select(.display != $d) | .id' --args "${apps[@]}")
 for wid in ${(f)window_ids}; do
-  $YABAI -m window "$wid" --display 2 2>/dev/null
+  $YABAI -m window "$wid" --display "$sidecar_index" 2>/dev/null
 done

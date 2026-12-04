@@ -1,5 +1,6 @@
-# Reapply display rules when a display is added
-yabai -m signal --add event=display_added action="~/.local/bin/yabai-apply-display-rules"
+# Keep Signal, Messages and Slack on the iPad Sidecar display while it's connected
+yabai -m signal --add label=sidecar_display_added event=display_added action="~/.local/bin/yabai-apply-display-rules"
+yabai -m signal --add label=sidecar_window_created event=window_created app="^(Signal|Messages|Slack)$" action='~/.local/bin/yabai-apply-display-rules "$YABAI_WINDOW_ID"'
 
 yabai -m config layout stack
 yabai -m config auto_balance on
@@ -36,9 +37,5 @@ yabai -m rule --add app="^qemu-system-.*$" manage=off
 yabai -m rule --add app="^Lume$" manage=off
 yabai -m rule --add app="^MirrorAct$" manage=off
 yabai -m rule --add app="^[Hh]ex$" title=".*" manage=off
-
-yabai -m rule --add app="^Signal$" display=2
-yabai -m rule --add app="^Messages$" display=2
-yabai -m rule --add app="^Slack$" display=2
 
 yabai -m config debug_output on
